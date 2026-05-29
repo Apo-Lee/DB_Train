@@ -1,4 +1,4 @@
-"""DB1404 分类训练入口 - 支持 ResNet34 / VGG16 / AlexNet"""
+"""DB1404 分类训练入口 - 支持 ResNet34 / VGG16 / AlexNet (正则化版)"""
 
 import argparse
 import sys
@@ -52,6 +52,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="auto",
                         help="设备 (auto/cpu/cuda)")
 
+    # ---------- 正则化参数 ----------
+    parser.add_argument("--dropout", type=float, default=0.5,
+                        help="Dropout 概率 (默认: 0.5, 0 表示关闭)")
+    parser.add_argument("--label-smoothing", type=float, default=0.1,
+                        help="标签平滑系数 (默认: 0.1, 0 表示关闭)")
+    parser.add_argument("--weight-decay", type=float, default=1e-4,
+                        help="L2 正则化系数 (AdamW weight_decay, 默认: 1e-4)")
+
     return parser.parse_args()
 
 
@@ -86,6 +94,7 @@ def main() -> None:
     model = model_creator(
         num_classes=num_classes,
         pretrained=not args.no_pretrained,
+        dropout=args.dropout,
     )
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -101,7 +110,9 @@ def main() -> None:
         device=device,
         num_classes=num_classes,
         lr=args.lr,
+        weight_decay=args.weight_decay,
         save_dir=args.save_dir,
+        label_smoothing=args.label_smoothing,
     )
     history = trainer.train(epochs=args.epochs)
 

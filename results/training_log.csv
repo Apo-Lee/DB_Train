@@ -1,1 +1,0 @@
-epoch,train_loss,train_acc,train_f1,train_top5_acc,val_loss,val_acc,val_f1,val_top5_acc,lr,time_sec

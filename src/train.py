@@ -1,4 +1,4 @@
-"""训练模块 - 支持详细指标记录和 CSV 输出"""
+"""训练模块 - 支持详细指标记录和 CSV 输出 (正则化防过拟合版)"""
 
 import csv
 import time
@@ -23,6 +23,7 @@ class Trainer:
         lr: float = 1e-3,
         weight_decay: float = 1e-4,
         save_dir: str = "results",
+        label_smoothing: float = 0.1,
     ) -> None:
         self.model = model.to(device)
         self.train_loader = train_loader
@@ -32,7 +33,10 @@ class Trainer:
         self.save_dir = Path(save_dir)
         self.save_dir.mkdir(parents=True, exist_ok=True)
 
-        self.criterion = nn.CrossEntropyLoss()
+        # Label Smoothing: 软化目标分布，防止模型对训练集过于自信（目标正则化）
+        self.criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+
+        # AdamW 优化器自带 weight_decay (L2 正则化)
         self.optimizer = torch.optim.AdamW(
             model.parameters(),
             lr=lr,
@@ -92,18 +96,20 @@ class Trainer:
     def _run_epoch(self, loader: DataLoader, training: bool = True) -> dict:
         """运行一个 epoch，返回详细指标
 
+        训练时: 先用 train 模式更新参数，再用 eval 模式重新计算准确指标
+        验证时: 直接用 eval 模式计算指标
+
         Returns:
             dict: 包含 loss, acc, f1, top5_acc
         """
+        total_loss = 0.0
+        total_samples = 0
+
+        # ---------- 阶段 1: 训练 (或验证的前向传播) ----------
         if training:
             self.model.train()
         else:
             self.model.eval()
-
-        all_outputs: list[torch.Tensor] = []
-        all_labels: list[torch.Tensor] = []
-        total_loss = 0.0
-        total_samples = 0
 
         context = torch.enable_grad if training else torch.no_grad
         pbar = tqdm(loader, desc="Train" if training else "Val  ")
@@ -127,17 +133,29 @@ class Trainer:
                 total_loss += loss.item() * batch_size
                 total_samples += batch_size
 
-                # 收集所有输出和标签用于计算指标
-                all_outputs.append(outputs.detach())
-                all_labels.append(labels.detach())
-
-                # 实时显示当前 batch 的 top-1 acc
-                _, predicted = outputs.max(1)
+                # 实时显示当前 batch 的 top-1 acc (train 模式下仅作参考)
+                _, predicted = outputs.detach().max(1)
                 batch_acc = 100.0 * predicted.eq(labels).sum().item() / batch_size
                 pbar.set_postfix({
                     "loss": f"{loss.item():.4f}",
                     "acc": f"{batch_acc:.2f}%",
                 })
+
+        # ---------- 阶段 2: 用 eval 模式重新收集准确的 outputs ----------
+        # 训练时必须切到 eval 模式，关闭 Dropout，BatchNorm 用 running statistics
+        self.model.eval()
+        all_outputs: list[torch.Tensor] = []
+        all_labels: list[torch.Tensor] = []
+
+        with torch.no_grad():
+            eval_pbar = tqdm(loader, desc="TrainEval" if training else "ValEval ", leave=False)
+            for images, labels in eval_pbar:
+                images = images.to(self.device, non_blocking=True)
+                labels = labels.to(self.device, non_blocking=True)
+
+                outputs = self.model(images)
+                all_outputs.append(outputs)
+                all_labels.append(labels)
 
         # 合并所有 batch 的结果
         all_outputs = torch.cat(all_outputs, dim=0)
@@ -150,6 +168,7 @@ class Trainer:
             num_classes=self.num_classes,
             top_k=5,
         )
+        # 使用阶段 1 统计的平均 loss (和训练过程一致)
         metrics["loss"] = total_loss / total_samples
 
         return metrics
@@ -157,6 +176,7 @@ class Trainer:
     def train(self, epochs: int = 30) -> list[dict]:
         print(f"\n{'='*70}")
         print(f"开始训练 | Epochs: {epochs} | Device: {self.device} | Classes: {self.num_classes}")
+        print(f"正则化: LabelSmoothing={self.criterion.label_smoothing:.2f}, AdamW WeightDecay")
         print(f"{'='*70}\n")
 
         for epoch in range(1, epochs + 1):
